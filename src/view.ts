@@ -1,11 +1,12 @@
 import { Block, BlockType, RunStyle } from "@goldenrod-app/hyperion";
-import { LineRange } from "./range";
-import { InlineSelection } from "./selection";
+import { LineRange, LineRangeContext } from "./range";
+import { SelectionInfo, InlineSelection } from "./selection";
+import { BlockSignature } from "./signature" 
 
 export class View {
 
     container: HTMLElement;
-    anticipated: LineRange[] = [];
+    anticipated: Set<HTMLElement> = new Set();
 
     private static readonly blockMap = new Map([
         [BlockType.BlankLine, "fairfax-blankline"],
@@ -51,10 +52,6 @@ export class View {
         document.getSelection()?.setPosition(line);
     }
 
-    getFocusNode(): Node | undefined {
-        return document.getSelection()?.focusNode ?? undefined;
-    }
-
     nodeIsLine(node: Node): boolean {
         return (node.nodeName === "DIV" &&
             node.parentNode &&
@@ -65,20 +62,19 @@ export class View {
     getLineElementFrom(node: Node): HTMLElement | undefined {
         if (this.nodeIsLine(node)) {
             return node as HTMLElement;
+        } else {
+            const parent = node.parentNode;
+            if (!parent) return;
+            return this.getLineElementFrom(parent);
         }
-
-        const parent = node.parentNode;
-        if (!parent) return;
-        return this.getLineElementFrom(parent);
     }
 
-    getActiveLine(): HTMLElement | undefined {
-        const focus = this.getFocusNode();
-        if (!focus) return;
-        return this.getLineElementFrom(focus) ?? this.tryRepairActiveLine(focus);
+    getActiveLineFrom(sel: Selection, focus: Node): HTMLElement | undefined {
+        return this.getLineElementFrom(focus) ??
+            this.tryRepairActiveLine(sel, focus);
     }
 
-    tryRepairActiveLine(focus: Node): HTMLElement | undefined {
+    tryRepairActiveLine(sel: Selection, focus: Node): HTMLElement | undefined {
         if (this.container.querySelectorAll("div").length === 0) {
             /* 
              * If there are no child lines in the main container, then we need
@@ -94,185 +90,201 @@ export class View {
              * element and replace it with an empty text node <br>. We'll
              * replace that text node with a blank line if that's the case.
              */
-            const selection = document.getSelection();
-            if (!selection) return;
-            const textNode = this.container.childNodes[selection.anchorOffset];
+            const textNode = this.container.childNodes[sel.anchorOffset];
             if (textNode && textNode.nodeName === "BR") {
                 const newLine = this.newBlankLine();
                 this.container.replaceChild(newLine, textNode);
-                selection.setPosition(newLine);
+                sel.setPosition(newLine);
                 return newLine;
             }
         }
     }
 
     getLineIndex(line: HTMLElement): number | undefined {
-        for (let i = 0; i < this.container.children.length; i++) {
+        for (let i = 0; i < this.container.childElementCount; i++) {
             if (this.container.children[i] === line) return i;
         }
-        return;
     }
 
-    getLineAt(i: number): HTMLElement | undefined {
-        if (i >= 0 && i < this.container.children.length) {
-            return this.container.children[i] as HTMLElement;
-        }
-        return undefined;
+    getLineAt(index: number): HTMLElement | undefined {
+        return this.container.children[index] as HTMLElement;
     }
 
-    insertLineAt(i: number) {
-        if (i < 0) i = 0;
-        const targetLine = this.getLineAt(i);
-        const newLine = document.createElement("div");
-        newLine.classList.add("from-insert");
-        if (targetLine) {
-            targetLine.before(newLine);
-        } else {
-            this.container.appendChild(newLine);
+    getLinesInRange(range: LineRange): HTMLElement[] {
+        const lines: HTMLElement[] = [];
+        let line: HTMLElement | null = range.start;
+        while (line) {
+            lines.push(line);
+            if (line === range.end) break;
+            line = line.nextElementSibling as HTMLElement | null;
         }
+        return lines;
     }
 
-    getTextInRange(range: LineRange): string {
-        const rangeText: string[] = [];
-        for (let i = range.start; i <= range.end; i++) {
-            const line = this.getLineAt(i);
-            if (line) rangeText.push(this.getTextInLine(line));
-        }
-        return rangeText.join("\n");
+    getTextInLines(lines: HTMLElement[]): string {
+        return lines
+        .map((l) => this.getTextInLine(l))
+        .join("\n");
     }
 
     getTextInLine(line: HTMLElement): string {
-
-        /* 
-         * In the case of a copy/paste or other accidental document
-         * malformation, we could have line elements nested inside of each
-         * other. The parser rewrites these properly as long as we collect
-         * the text with newlines included between those sub-elements.
-         *
-         * We could also have line break elements in non-blank lines, depending
-         * on how the browser engine handles newlines, so we take those into
-         * consideration as well.
-         */
-        let lineText = "";
-        for (let i = 0; i < line.childNodes.length; i++) {
-            const childNode = line.childNodes[i];
+        let text = "";
+        for (const childNode of line.childNodes) {
             /* 
-             * If the child node is another line, we recursively add its text
-             * contents to the collected text. If the next child node is
-             * also a sub-line, rather than  text node or line break, then we
-             * also add a newline to separate them.
+             * In the case of a copy/paste (or other hypothetical document
+             * malformation), we could have line elements nested inside of each
+             * other. The parser will rewrite these correctly as long as we 
+             * collect the text with newlines included between those sub-
+             * elements.
+             *
+             * We could also have line break elements <br> in non-blank lines,
+             * depending on how the browser engine handles newlines, so we take
+             * those into consideration as well.
              */
             if (childNode.nodeName === "DIV") {
-                lineText += this.getTextInLine(childNode as HTMLElement);
-                if (line.childNodes[i + 1]?.nodeName === "DIV") {
-                    lineText += "\n";
+                /* 
+                 * If the child node is another line, we recursively add its
+                 * text contents to the collected text. 
+                 */
+                text += this.getTextInLine(childNode as HTMLElement);
+                /*
+                 * If the next child node is also a sub-line, rather than a
+                 * text node or a line break, then we also add a newline to
+                 * separate them.
+                 */
+                if (childNode.nextSibling?.nodeName === "DIV") {
+                    text += "\n";
                 }
-            } else if (childNode.nodeName === "BR" && line.childNodes[i + 1]) {
-                lineText += "\n";
+            } else if (childNode.nodeName === "BR" && childNode.nextSibling) {
+                /*
+                 * A line break element <br> could represent a blank line (if
+                 * it's by itself) or a true line break (if it's a sub-line with
+                 * some nested content following it). We check and handle the
+                 * latter case by adding a newline.
+                 */
+                text += "\n";
             } else {
-                lineText += childNode.textContent;
+                /*
+                 * In the normal case, we can just take the textContent of the
+                 * node. Rendered DOM text is always authoritative.
+                 */
+                text += childNode.textContent;
             }
         }
-        return lineText;
+        return text;
     }
 
-    updateRange(range: LineRange, blocks: Block[], shouldRewrite: boolean, pasteOffset?: number, smartSpacing?: boolean) {
-
-        // This is fragile, need to fix
-        const selection = document.getSelection();
-        if (!selection) return;
-        const anchor = selection.anchorNode;
-        if (!anchor) return;
-        const activeLine = this.getLineElementFrom(anchor);
-        const offset = selection.anchorOffset;
-        const inlineSelection = new InlineSelection(this, anchor, offset);
-        for (let [i, block] of blocks.entries()) {
-
-            let lineIndex = i + range.start;
-
-            /*
-             * If we're pasting multiple lines, and thus creating new elements,
-             * we'll need to reset the selection (cursor) after those elements are
-             * created. I think.
-             */
-            let shouldReplaceSelection = false;
-
-            /* 
-             * If the targeted index is outside the container altogether, we
-             * add a new line to the end, then reset the index to that new last
-             * line.
-             *
-             * It's safe to insert at an index greater than the container
-             * length. The insertLineAt() method just appends a child to the
-             * end of the container if that's the case.
-             */
-            if (lineIndex >= this.container.children.length) {
-                lineIndex = this.container.children.length;
-                this.insertLineAt(lineIndex);
-                shouldReplaceSelection = true;
-            } else if (lineIndex > range.end) {
-                /* 
-                 * If the desired index is outside the targeted range (for example,
-                 * if there are more blocks than there are lines in the range), we
-                 * need to add new lines following the range to avoid overwriting
-                 * other lines.
+    updateLines(
+        lines: HTMLElement[],
+        blocks: Block[],
+        forceRewrite: boolean,
+        selInfo: SelectionInfo,
+        smartSpacing: boolean,
+        pasteOffset?: number,
+    ) {
+        let moveSelectionToEnd = false;
+        let inlineSel;
+        let i = 0;
+        let prevLine;
+        for (const block of blocks) {
+            let line;
+            if (i < lines.length) {
+                line = lines[i];
+            } else {
+                /*
+                 * If there are more blocks than there are lines in the range,
+                 * we need to create new line elements.
                  */
-                this.insertLineAt(lineIndex);
-                shouldReplaceSelection = true;
-            }
-
-            let line = this.getLineAt(lineIndex);
-
-            /* 
-             * This is a safety guardrail and should never happen. The above
-             * cases handle too-high indexes. Too-low (less than 0) indexes
-             * could still cause problems, but those should never be passed
-             * into this function in the first place.
-             */
-            if (!line) return;
-
-            if (shouldRewrite) {
-                this.writeLine(line, block);
+                line = this.newBlankLine();
+                prevLine?.after(line);
+                forceRewrite = true;
 
                 /*
-                 * In the case of a multiline insertion, the selection should be
-                 * moved to the end of the added content. As far as I can tell,
-                 * this can only happen via paste.
+                 * We'll also need to set a flag to move the selection/cursor
+                 * to one of those new, well-formed elements after they've all
+                 * been created.
                  */
-                if (shouldReplaceSelection && pasteOffset !== undefined) {
-                    inlineSelection.offset.char = pasteOffset;
-                    inlineSelection.renderIn(line);
-                } else {
-                    if (activeLine && line === activeLine) {
-                        inlineSelection.renderIn(activeLine);
-                    }
-                };
+                moveSelectionToEnd = true;
+            }
+            /*
+             * Most edits don't require a DOM re-render, so we want to avoid
+             * that unless it's actually needed.
+             */
+            if (forceRewrite || this.shouldRewrite(line, block)) {
+                /*
+                 * If we are rewriting the line, then we'll need to reposition
+                 * the selection afterwards. We try to save its offset here
+                 * with an InlineSelection object, which will also handle
+                 * repositioning.
+                 */
+                inlineSel = (selInfo.selection && selInfo.focusNode) ?
+                    new InlineSelection(
+                        this,
+                        selInfo.focusNode,
+                        selInfo.selection.focusOffset
+                    ) :
+                    undefined;
+
+                this.writeLine(line, block);
+                /*
+                 * If we just rewrote the active line, we replace the cursor
+                 * now before moving on.
+                 */
+                if (line === selInfo.activeLine) inlineSel?.renderIn(line);
             }
 
-            if (smartSpacing && activeLine) {
-                this.classLine(line, block, activeLine, smartSpacing);
-            } else {
-                this.classLine(line, block);
-            }
-        }
-        /*
-         * If the given range is larger than the number of blocks provided,
-         * delete the extra elements in the range. This is another guardrail
-         * that should never actually be needed.
-         */
-        for (let i = range.end; i >= range.start + blocks.length; i--) {
-            const line = this.getLineAt(i);
-            if (line) line.remove();
-        }
-    }
+            // However, we always want to compute the line's class regardless.
+            this.classLine(line, block, smartSpacing, selInfo.activeLine);
 
-    writeLine(line: HTMLElement, block: Block) {
+            i++;
+            prevLine = line;
+        }
 
         /* 
-         * Convert each run in the block into an HTML node and store them in
-         * a DocumentFragment, which we insert into the line element after
-         * it's constructed.
+         * If there are more lines in the range than there are blocks, we need
+         * to delete the remaining line elements from the DOM.
          */
+        while (i < lines.length) {
+            lines[i].remove();
+            i++;
+        }
+
+        /*
+         * Logic for replacing the cursor. inlineSel is only defined if the
+         * line was rewritten, so this all gets skipped if it's not needed.
+         */
+        if (inlineSel &&
+            prevLine &&
+            moveSelectionToEnd &&
+            pasteOffset !== undefined
+           ) {
+            /*
+             * In the case of an insertion that created new line elements, we need
+             * to move the selection to the end of the last one. Happily,
+             * prevLine will always refer to that last line element.
+             */
+            inlineSel.offset.char = pasteOffset;
+            inlineSel.renderIn(prevLine);
+        };
+
+    }
+
+    shouldRewrite(
+        line: HTMLElement,
+        block: Block
+    ): boolean {
+        /*
+         * To check if a line element needs to be rewritten, we compare the
+         * parsed and currently rendered inline styles via BlockSignature
+         * objects. We only need to re-render if they don't match.
+         */
+        const lineSig = new BlockSignature(line);
+        const blockSig = new BlockSignature(block);
+       return (!lineSig.matches(blockSig));
+    }
+
+
+    writeLine(line: HTMLElement, block: Block) {
         const fragment = new DocumentFragment();
         for (let run of block.runs) {
             if (run.styles.size === 0) {
@@ -282,65 +294,114 @@ export class View {
                 span.textContent = run.text;
                 for (let style of run.styles) {
                     const runClass = View.styleMap.get(style);
-                    if (typeof runClass === "string") {
-                        span.classList.add(runClass);
-                    }
+                    if (runClass) span.classList.add(runClass);
                 }
                 fragment.append(span);
             }
         }
         line.replaceChildren(fragment);
             
-        // If the line is empty, we keep a line break node.
-        if (line.textContent === "") line.innerHTML = "<br>";
+        // If the line is blank, we keep a line break node.
+        if (line.textContent === "") {
+            line.replaceChildren(document.createElement("br"));
+        }
     }
     
-    classLine(line: HTMLElement, block: Block, activeLine?: HTMLElement, smartSpacing?: boolean) {
+    classLine(
+        line: HTMLElement,
+        block: Block,
+        smartSpacing: boolean,
+        activeLine: HTMLElement | undefined,
+    ) {
+        /*
+         * Always class each line according to block type. We fall back on
+         * action if there's an issue for some reason.
+         */
+        let lineClass = View.blockMap.get(block.type) ?? "fairfax-action";
 
-        // Class line element according to block type
-        line.className = View.blockMap.get(block.type) ?? "fairfax-action";
-
-        // Override if smart spacing is on and the block could be a character
-        if (smartSpacing && block.couldBeChar && this.isActiveInOrAfter(line, activeLine)) {
-            line.className = "fairfax-character";
-            /*
-             * We also need to mark this element as provisonally classed so that
-             * we can come back and reclass it once an edit is made somewhere
-             * else. This is done via the updateRange method of the Editor.
-             */
-            const lineIndex = this.getLineIndex(line);
-            if (typeof lineIndex === "number") {
-                this.anticipated.push(new LineRange(lineIndex, lineIndex));
-            }
+        /*
+         * However, if smartSpacing is turned on, we need to check if the block
+         * could be a character or dialogue and reclassify as needed.
+         */
+        if (smartSpacing && line === activeLine) {
+            if (block.couldBeChar) {
+                lineClass = "fairfax-character";
+                /*
+                 * We also need to mark this element as provisonally classed so that
+                 * we can come back and reclass it once it's no longer active.
+                 */
+                this.anticipated.add(line);
+            } else if (block.type === BlockType.BlankLine && line.previousElementSibling?.classList.contains("fairfax-character")) {
+                lineClass = "fairfax-dialogue";
+                this.anticipated.add(line);
+            } 
         }
 
         if (block.centered) {
-            line.classList.add("fairfax-centered");
+            lineClass += " fairfax-centered";
         }
         if (block.isDual) {
-            line.classList.add("fairfax-dual");
+            lineClass += " fairfax-dual";
         }
-    }
 
-    smartSpace(line: HTMLElement) {
-        const prevLine = line.previousSibling as HTMLElement;
-        if (prevLine && this.shouldSingleSpace(prevLine)) {
-            return;
-        }
-        line.before(this.newBlankLine());
-    }
-    
-    shouldSingleSpace(prevLine: HTMLElement) {
-        return prevLine.classList.contains("fairfax-blankline") ||
-            prevLine.classList.contains("fairfax-character") ||
-            prevLine.classList.contains("fairfax-parenthetical") ||
-            prevLine.classList.contains("fairfax-lyric") ||
-            prevLine.classList.contains("fairfax-titlepage");
+        // Update the DOM if needed.
+        if (line.className != lineClass) line.className = lineClass;
     }
 
     isActiveInOrAfter(line: HTMLElement, activeLine: HTMLElement | undefined) {
         if (!activeLine) return false;
         return line === activeLine ||
             line.nextElementSibling === activeLine;
+    }
+
+    smartSpace(line: HTMLElement) {
+        const prevLine = line.previousElementSibling;
+        const nextLine = line.nextElementSibling;
+        if (!prevLine) return;
+        if (this.shouldSingleSpace(prevLine, nextLine)) {
+            return;
+        }
+        line.before(this.newBlankLine());
+    }
+    
+    shouldSingleSpace(prevLine: Element, nextLine: Element | null): boolean {
+        const prev = prevLine.classList.contains("fairfax-blankline") ||
+            prevLine.classList.contains("fairfax-character") ||
+            prevLine.classList.contains("fairfax-parenthetical") ||
+            prevLine.classList.contains("fairfax-lyric") ||
+            prevLine.classList.contains("fairfax-titlepage") ||
+            (prevLine.classList.contains("fairfax-dialogue") &&
+             this.anticipated.has(prevLine as HTMLElement));
+        
+        const next = nextLine ?
+            !nextLine.classList.contains("fairfax-blankline") :
+            false;
+
+        return prev || next;
+    }
+
+    // Some utility functions to keep DOM interactions contained to the View.
+
+    getOuterLineClasses(range: LineRange): [string, string] {
+        return [range.start.className, range.end.className];
+    }
+
+    lineIsBlank(line: HTMLElement): boolean {
+        return line.classList.contains("fairfax-blankline");
+    }
+
+    lineOpensDialogue(line: HTMLElement): boolean {
+        return line.classList.contains("fairfax-character") ||
+            line.classList.contains("fairfax-dialogue") ||
+            line.classList.contains("fairfax-parenthetical");
+    }
+
+    lineIsInDualDialogue(line: HTMLElement): boolean {
+        return line.classList.contains("fairfax-dual");
+    }
+
+    lineIsDualCharacter(line: HTMLElement): boolean {
+        return line.classList.contains("fairfax-character") &&
+            line.classList.contains("fairfax-dual");
     }
 }
