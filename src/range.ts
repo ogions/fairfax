@@ -1,6 +1,37 @@
 import { View } from "./view";
 
 export class LineRange {
+    start: HTMLElement;
+    end: HTMLElement;
+
+    constructor(start: HTMLElement, end: HTMLElement) {
+        this.start = start;
+        this.end = end;
+    }
+
+    startsOnOrBefore(range: LineRange): boolean {
+        return (
+            this.start === range.start ||
+            !!(this.start.compareDocumentPosition(range.start) &
+                Node.DOCUMENT_POSITION_FOLLOWING)
+        );
+    }
+
+    endsOnOrAfter(range: LineRange): boolean {
+        return (
+            this.end === range.end ||
+            !!(this.end.compareDocumentPosition(range.end) &
+              Node.DOCUMENT_POSITION_PRECEDING)
+        );
+    }
+
+    includesRange(range: LineRange): boolean {
+        return (this.startsOnOrBefore(range) && this.endsOnOrAfter(range));
+    }
+}
+
+/*
+export class LineRange {
 
     start: number;
     end: number;
@@ -9,7 +40,6 @@ export class LineRange {
         /* 
          * Ensure that the range is well-formed by flipping the start
          * and end parameters if the start is greater than the end.
-         */
         if (start <= end) {
             this.start = start;
             this.end = end;
@@ -53,49 +83,45 @@ export class LineRange {
         return new LineRange(start, end);
     }
 }
+*/
 
-export class RangeContext {
+export class LineRangeContext {
+    
+    nextLine: HTMLElement | null;
+    previousLine: HTMLElement | null;
 
-    isDocumentStart: boolean;
-    isInDialogue: boolean;
-    isInDualDialogue: boolean;
-    nextLineIsBlank: boolean;
-    previousLineIsBlank: boolean;
-    nextLine: HTMLElement | undefined;
-    previousLine: HTMLElement | undefined;
+    isDocumentStart = false;
+    isInDialogue = false;
+    isInDualDialogue = false;
+    nextLineIsBlank = true;
+    previousLineIsBlank = true;
 
     constructor(range: LineRange, view: View) {
+        this.previousLine = range.start.previousElementSibling as HTMLElement | null;
+        this.nextLine = range.end.nextElementSibling as HTMLElement | null;
+        this.gatherContext(view);
+    }
 
-        this.previousLine = view.getLineAt(range.start - 1);
-        this.nextLine = view.getLineAt(range.end + 1);
-
-        // Default values
-        this.isDocumentStart = false;
-        this.isInDialogue = false;
-        this.isInDualDialogue = false;
-        this.nextLineIsBlank = true;
-        this.previousLineIsBlank = true;
-
+    gatherContext(view: View) {
         if (this.previousLine) {
-            if (this.previousLine.classList.contains("fairfax-character") ||
-                this.previousLine.classList.contains("fairfax-dialogue") ||
-                this.previousLine.classList.contains("fairfax-parenthetical")) {
-
-                this.isInDialogue = true;
+            if (!view.lineIsBlank(this.previousLine)) {
+                /*
+                 * If the previous line is not blank, we could be in dialogue /
+                 * dual dialogue.
+                 */
                 this.previousLineIsBlank = false;
-
-                if (this.previousLine.classList.contains("fairfax-dual")) {
-                    this.isInDualDialogue = true;
-                }
-            } else {
-                this.previousLineIsBlank = this.previousLine.classList.contains("fairfax-blankline");
+                this.isInDialogue = view.lineOpensDialogue(this.previousLine);
+                this.isInDualDialogue = view.lineIsInDualDialogue(this.previousLine);
             }
         } else {
-            if (range.start === 0) this.isDocumentStart = true;
+            // If there's no previous line, we're at the start of the document.
+            this.isDocumentStart = true;
         }
-        if (this.nextLine) {
-            this.nextLineIsBlank = this.nextLine.classList.contains("fairfax-blankline");
-        }
+        /*
+         * If there is a next line, we check if it's blank. If not, we're at
+         * the end of the document, which we treat like a blank line.
+         */
+        this.nextLineIsBlank = this.nextLine ? view.lineIsBlank(this.nextLine) : true;
     }
 }
 

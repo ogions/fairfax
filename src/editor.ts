@@ -1,33 +1,42 @@
 import { Parser, ParserContext } from "@goldenrod-app/hyperion";
 import { EditorHistory } from "./history";
 import { MultilineManager } from "./multiline";
-import { RangeContext, LineRange } from "./range";
+import { LineRange, LineRangeContext } from "./range";
+import { SelectionInfo } from "./selection";
 import { View } from "./view";
 
 export class EditorOptions {
     smartSpacing: boolean;
-    ignoreTab: boolean;
+    smartTab: boolean;
     
     constructor(options: Partial<EditorOptions>) {
         this.smartSpacing = options.smartSpacing ?? false;
-        this.ignoreTab = options.ignoreTab ?? false;
+        this.smartTab = options.smartTab ?? false;
     }
 }
 
 export class Editor {
+    options: EditorOptions;
+    parser: Parser;
+
     container: HTMLElement;
     view: View;
-    parser = new Parser();
+
     history: EditorHistory;
     mlManager: MultilineManager;
-    lineCount: number = 0;
+
+    lineCount = 0;
     documentTitle: string | undefined;
-    options: EditorOptions;
 
     constructor(
         container: HTMLElement,
         options: Partial<EditorOptions> = {}
     ) {
+        this.options = new EditorOptions(options);
+        this.parser = new Parser({
+            anticipateCharacter: this.options.smartSpacing
+        });
+
         this.container = container;
         this.setupContainer();
         this.view = new View(container);
@@ -35,7 +44,6 @@ export class Editor {
         this.history = new EditorHistory(this);
         this.mlManager = new MultilineManager(this.view);
 
-        this.options = new EditorOptions(options);
     }
 
     setupContainer() {
@@ -43,31 +51,11 @@ export class Editor {
         this.container.addEventListener("input", (e) => {
             this.handleInput(e as InputEvent);
         });
-    }
-
-    load(content: string) {
-        const parserContext = new ParserContext(
-            true, /* isDocumentStart */
-            false, /* isInDialogue */
-            false, /* isInDualDialogue */
-            true, /* nextLineIsBlank */
-            true /* previousLineIsBlank */
-        );
-        const hyperionDocument = this.parser.parse(content, parserContext);
-        
-        this.view.resetContainer();
-        const range = new LineRange(0, 0);
-        this.mlManager.manage(hyperionDocument, range);
-        this.view.updateRange(range, hyperionDocument.blocks, true);
-
-        this.documentTitle = hyperionDocument.titlePage.get("Title") || undefined;
-    }
-
-    getContent(): string {
-        const range = new LineRange(0, this.container.childElementCount - 1);
-        const content = this.view.getTextInRange(range);
-        this.updateRange(range);
-        return content;
+        if (this.options.smartTab) {
+            this.container.addEventListener("keydown", (e) => {
+                if (e.key === "Tab") return;
+            });
+        }
     }
 
     handleInput(e: InputEvent) {
@@ -76,46 +64,55 @@ export class Editor {
             return;
         }
 
-        const activeLine = this.view.getActiveLine();
-        if (!activeLine) return;
+        /*
+         * Capture the document Selection and the active line, which will be
+         * reused multiple times in later processing.
+         */
+        const selInfo = new SelectionInfo(this.view);
+        if (!selInfo.activeLine) return;
 
         if (e.inputType === "insertFromPaste") {
-            const selection = document.getSelection();
-            if (selection) {
-                this.updateLine(activeLine, true, selection.anchorOffset);
+            if (selInfo.selection) {
+                this.updateLine(
+                    selInfo.activeLine,
+                    selInfo,
+                    true,
+                    selInfo.selection.focusOffset
+                );
             }
             return;
         }
 
         // If smart spacing is turned on, we may need to insert an extra line.
         if (e.inputType === "insertParagraph" && this.options.smartSpacing) {
-            this.view.smartSpace(activeLine);
+            this.view.smartSpace(selInfo.activeLine);
         }
 
-        this.updateLine(activeLine, true);
+        this.updateLine(selInfo.activeLine, selInfo);
     }
 
-    updateLine(line: HTMLElement, shouldRewrite?: boolean, pasteOffset?: number) {
-
-        /* 
-         * If this is a character element with the dual dialogue flag, we need
-         * to rewrite it to reformat the flag.
-         */
-        if (
-            line.classList.contains("fairfax-character") &&
-            line.classList.contains("fairfax-dual")
-        ) {
-            shouldRewrite = true;
-        }
-
-        const lineIndex = this.view.getLineIndex(line);
-        if (lineIndex !== undefined) {
-            this.updateRange(new LineRange(lineIndex, lineIndex), shouldRewrite, pasteOffset)
-        }
+    updateLine(
+        line: HTMLElement,
+        selInfo: SelectionInfo,
+        forceRewrite: boolean = false,
+        pasteOffset?: number
+    ) {
+        this.updateRange(
+            new LineRange(line, line),
+            selInfo,
+            forceRewrite,
+            pasteOffset
+        );
     }
 
-    updateRange(range: LineRange, shouldRewrite?: boolean, pasteOffset?: number) {
+    updateRange(
+        range: LineRange,
+        selInfo: SelectionInfo,
+        forceRewrite: boolean = false,
+        pasteOffset?: number
+    ) {
 
+        /*
         if (this.options.smartSpacing) {
             let overlap;
             for (const anticipatedRange of this.view.anticipated) {
@@ -127,9 +124,11 @@ export class Editor {
                 return;
             }
         }
+        */
 
-        const text = this.view.getTextInRange(range);
-        const context = new RangeContext(range, this.view);
+        const lines = this.view.getLinesInRange(range);
+        const text = this.view.getTextInLines(lines);
+        const context = new LineRangeContext(range, this.view);
         
         /* 
          * Copying and pasting sometimes adds an unwanted line break element
@@ -138,7 +137,7 @@ export class Editor {
          */
         if (context.nextLine && context.nextLine.tagName === "BR") {
             context.nextLine.remove();
-            this.updateRange(range, shouldRewrite, pasteOffset);
+            this.updateRange(range, selInfo, forceRewrite, pasteOffset);
             return;
         }
 
@@ -147,72 +146,75 @@ export class Editor {
          * the classes of the first and last lines so we can compare them to
          * the updated classes later.
          */
-        const parserContext = new ParserContext(
-            context.isDocumentStart,
-            context.isInDialogue,
-            context.isInDualDialogue,
-            context.nextLineIsBlank,
-            context.previousLineIsBlank,
-            this.options.smartSpacing
-        );
-        const [firstLineInitialClass, lastLineInitialClass] = this.getNeighborClasses(range);
+        const parserContext = new ParserContext({
+            isDocumentStart: context.isDocumentStart,
+            isInDialogue: context.isInDialogue,
+            isInDualDialogue: context.isInDualDialogue,
+            nextLineIsBlank: context.nextLineIsBlank,
+            previousLineIsBlank: context.previousLineIsBlank
+        });
+        const [firstLineInitialClass, lastLineInitialClass] = this.view.getOuterLineClasses(range);
 
         const hyperionDocument = this.parser.parse(text, parserContext);
-        this.mlManager.manage(hyperionDocument, range);
-        this.updateTitle(hyperionDocument.titlePage.get("Title"));
-
-        this.view.updateRange(range, hyperionDocument.blocks, shouldRewrite ?? false, pasteOffset, this.options.smartSpacing);
+        this.mlManager.processRange(hyperionDocument, range);
+        this.view.updateLines(
+            lines,
+            hyperionDocument.blocks,
+            forceRewrite,
+            selInfo,
+            this.options.smartSpacing,
+            pasteOffset
+        );
 
         /*
          * If we've changed the number of lines in any way (adding, deleting,
          * cutting, pasting, etc.), then we need to update all of the multiline
          * structures that follow the altered range to reflect that. 
-         */
         const difference = this.container.childElementCount - this.lineCount;
         this.lineCount = this.container.childElementCount;
         if (difference !== 0) {
             const updateStart = difference > 0 ? range.start - difference : range.start;
             this.mlManager.updateAfter(updateStart, difference);
         }
+         */
 
         /* 
          * If this range overlaps with any active multiline ranges, then we
          * should combine that range with this one and parse the whole thing.
-         */
         const overlap = this.mlManager.multilinesOverlap(range);
         if (overlap && shouldRewrite) {
             this.updateRange(range.extend(overlap), true);
             return;
         }
+         */
 
         /* 
-         * Collect the updated class names. If they changed as a result of
-         * parsing, or if we added or removed a line, then we reparse the
-         * surrounding lines as well.
-         *
-         * This is a form of indirect recursion and technically has the
-         * potential for overflow. However, there are no Fountain elements I
-         * can think of at the moment that would cause that.
+         * Collect the updated class names of the first and last lines. If they
+         * changed as a result of parsing, then we reparse the surrounding
+         * lines as well.
          */
-        const [firstLineEndClass, lastLineEndClass] = this.getNeighborClasses(range);
+        const [firstLineEndClass, lastLineEndClass] = this.view.getOuterLineClasses(range);
         if (
             firstLineInitialClass != firstLineEndClass ||
-            lastLineInitialClass != lastLineEndClass ||
-            difference != 0
+            lastLineInitialClass != lastLineEndClass
         ) {
-            this.updateNeighbors(context);
+            this.updateNeighbors(context, selInfo);
         }
+        
+        this.updateTitle(hyperionDocument.titlePage.get("Title"));
     }
 
-    updateNeighbors(context: RangeContext) {
-        if (context.nextLine) this.updateLine(context.nextLine);
-        if (context.previousLine) this.updateLine(context.previousLine);
-    }
-
-    getNeighborClasses(range: LineRange): [string | undefined, string | undefined] {
-        const firstLine = this.view.getLineAt(range.start);
-        const lastLine = this.view.getLineAt(range.end);
-        return [firstLine?.className, lastLine?.className];
+    updateNeighbors(context: LineRangeContext, selInfo: SelectionInfo) {
+        /*
+         * We need to check if neighboring lines have been affected by the
+         * update. If they're blank, they won't be, so we can skip it.
+         */
+        if (context.nextLine && !context.nextLineIsBlank) {
+            this.updateLine(context.nextLine, selInfo);
+        }
+        if (context.previousLine && !context.previousLineIsBlank) {
+            this.updateLine(context.previousLine, selInfo);
+        } 
     }
 
     updateTitle(newTitle: string | undefined) {
@@ -235,5 +237,36 @@ export class Editor {
             "input",
             { inputType: "historyRedo" }
         ));
+    }
+
+    load(content: string) {
+        const parserContext = new ParserContext({
+            isDocumentStart: true,
+            isInDialogue: false,
+            isInDualDialogue: false,
+            nextLineIsBlank: true,
+            previousLineIsBlank: true
+        });
+        const hyperionDocument = this.parser.parse(content, parserContext);
+        
+        this.view.resetContainer();
+        const selInfo = new SelectionInfo(this.view);
+        if (!selInfo.activeLine) return;
+        // this.mlManager.processRange(hyperionDocument, range);
+        this.view.updateLines(
+            [selInfo.activeLine],
+            hyperionDocument.blocks,
+            true,
+            selInfo,
+            this.options.smartSpacing
+        );
+
+        this.updateTitle(hyperionDocument.titlePage.get("Title"));
+    }
+
+    getContent(): string {
+        const lines = Array.from(this.container.children)
+            .map((e) => e as HTMLElement);
+        return this.view.getTextInLines(lines);
     }
 }

@@ -2,7 +2,7 @@ main {
     width: 800px;
     margin: auto;
     padding: 1rem;
-    border: 1px solid gray;
+    border: 1px solid ButtonBorder;
 
     font-family: monospace;
     font-size: 16px;
@@ -31,7 +31,7 @@ main {
 }
 
 .fairfax-pagebreak {
-    color: gray;
+    color: GrayText;
 }
 
 .fairfax-parenthetical {
@@ -47,12 +47,12 @@ main {
 }
 
 .fairfax-sectionheading {
-    color: purple;
+    color: BlueViolet;
     font-weight: bold;
 }
 
 .fairfax-synopsis {
-    color: green;
+    color: ForestGreen;
 }
 
 .fairfax-centered {
@@ -72,29 +72,29 @@ main {
 }
 
 .fairfax-boneyard {
-    color: gray;
+    color: GrayText;
 }
 
 .fairfax-note {
-    color: green;
+    color: ForestGreen;
 }
 
 .fairfax-scenenumber {
-    color: blue;
+    color: RoyalBlue;
 }
 
 .fairfax-titlepage {
-    color: gray;
+    color: GrayText;
 }
 
 .fairfax-titlepagekey {
-    color: green;
+    color: ForestGreen;
 }
 
 .fairfax-titlepagevalue {
-    color: purple;
+    color: BlueViolet;
 }
 
 .fairfax-markup {
-    color: gray;
+    color: GrayText;
 }

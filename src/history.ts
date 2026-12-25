@@ -229,7 +229,7 @@ export class EditorHistory {
         }
 
         startLine.innerText = before + text + after;
-        this.editor.updateLine(startLine, true);
+        // this.editor.updateLine(startLine, true);
 
     }
 
@@ -242,6 +242,6 @@ export class EditorHistory {
         const after = content.slice(position.char);
 
         line.textContent = before + text + after;
-        this.editor.updateLine(line, true);
+        // this.editor.updateLine(line, true);
     }
 }

@@ -1,6 +1,21 @@
 import { Position } from "./range";
 import { View } from "./view";
 
+export class SelectionInfo {
+
+    selection: Selection | undefined;
+    focusNode: Node | undefined;
+    activeLine: HTMLElement | undefined;
+
+    constructor(view: View) {
+        this.selection = document.getSelection() ?? undefined;
+        this.focusNode = this.selection?.focusNode ?? undefined;
+        if (this.selection && this.focusNode) {
+            this.activeLine = view.getActiveLineFrom(this.selection, this.focusNode);
+        }
+    }
+}
+
 export class InlineSelection {
 
     offset: Position;
